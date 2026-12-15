@@ -6,7 +6,7 @@
 
     <div class="space-y-4">
       <p class="text-sm text-slate-200">
-        The current preset has unsaved changes. Save before continuing, discard the changes, or cancel.
+        Save the current session before continuing?
       </p>
 
       <div class="flex flex-wrap justify-end gap-2">

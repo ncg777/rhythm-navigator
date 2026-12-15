@@ -51,7 +51,9 @@ const sequencerMock = {
   applySessionState: vi.fn((snapshot: any) => {
     currentSession.value = normalizeAppliedSnapshot(snapshot)
   }),
-  createDefaultSessionSnapshot: vi.fn(() => normalizeAppliedSnapshot(DEFAULT_SESSION)),
+  resetToDefaultSession: vi.fn(() => {
+    currentSession.value = normalizeAppliedSnapshot(DEFAULT_SESSION)
+  }),
   loadFromStorage: vi.fn(() => {
     currentSession.value = normalizeAppliedSnapshot(persistedSession.value)
   }),
@@ -125,7 +127,7 @@ describe('presetStore dirty baseline', () => {
     persistedSession.value = normalizeAppliedSnapshot(DEFAULT_SESSION)
     sequencerMock.captureSessionState.mockClear()
     sequencerMock.applySessionState.mockClear()
-    sequencerMock.createDefaultSessionSnapshot.mockClear()
+    sequencerMock.resetToDefaultSession.mockClear()
     sequencerMock.loadFromStorage.mockClear()
     sequencerMock.saveToStorage.mockClear()
     uiMock.pushToast.mockClear()
@@ -174,7 +176,7 @@ describe('presetStore dirty baseline', () => {
       ...deepClone(currentSession.value),
       bpm: 132
     }
-    const saved = store.saveCurrentAsPreset('Saved session')
+    const saved = store.saveCurrentAsPreset('Saved session')!
 
     expect(saved.name).toBe('Saved session')
     expect(store.dirtyState).toBe('clean')
@@ -192,13 +194,13 @@ describe('presetStore dirty baseline', () => {
 
   it('reloads the last loaded preset without discarding live edits', () => {
     const store = usePresetStore()
-    const saved = store.saveCurrentAsPreset('Saved session')
+    const saved = store.saveCurrentAsPreset('Saved session')!
 
     currentSession.value = {
       ...deepClone(currentSession.value),
       bpm: 98
     }
-    const loaded = store.saveCurrentAsPreset('Loaded session')
+    const loaded = store.saveCurrentAsPreset('Loaded session')!
     store.loadPreset(saved.id)
 
     currentSession.value = {
@@ -217,5 +219,56 @@ describe('presetStore dirty baseline', () => {
     expect(currentSession.value.bpm).toBe(142)
     expect(reloaded.isDirty).toBe(true)
     expect(reloaded.dirtyState).toBe('modified')
+  })
+
+  it('starts from defaults and adds a library entry only after a named save', () => {
+    const store = usePresetStore()
+    const folder = store.createFolder('Drafts')
+    store.setSelectedFolder(folder.id)
+    currentSession.value.bpm = 140
+    const existing = store.saveCurrentAsPreset('Existing preset')!
+    const savedLibrary = localStorage.getItem('rn.presets')
+
+    store.startPresetDraft()
+
+    expect(currentSession.value.bpm).toBe(DEFAULT_SESSION.bpm)
+    expect(store.activePreset).toBeNull()
+    expect(store.dirtyState).toBe('unsaved')
+    expect(store.canSaveActive).toBe(true)
+    expect(store.canRestoreActive).toBe(false)
+    expect(store.saveCurrentAsPreset('   ')).toBeNull()
+    expect(localStorage.getItem('rn.presets')).toBe(savedLibrary)
+
+    currentSession.value.bpm = 96
+    const saved = store.saveCurrentAsPreset('  New rhythm  ')
+
+    expect(saved).toMatchObject({ name: 'New rhythm', folderId: folder.id, sequencer: { bpm: 96 } })
+    expect(store.presets).toHaveLength(2)
+    expect(store.presets.find((preset) => preset.id === existing.id)?.sequencer.bpm).toBe(140)
+    expect(store.activePresetId).toBe(saved?.id)
+    expect(store.dirtyState).toBe('clean')
+  })
+
+  it('keeps the unnamed draft saveable after a reload and clears it when a preset is loaded', () => {
+    const store = usePresetStore()
+    const saved = store.saveCurrentAsPreset('Existing preset')!
+    store.startPresetDraft()
+    currentSession.value.bpm = 96
+    sequencerMock.saveToStorage()
+
+    setActivePinia(createPinia())
+    sequencerMock.loadFromStorage()
+    const reloaded = usePresetStore()
+    reloaded.initPersistence()
+
+    expect(currentSession.value.bpm).toBe(96)
+    expect(reloaded.presets).toHaveLength(1)
+    expect(reloaded.dirtyState).toBe('unsaved')
+    expect(reloaded.isDirty).toBe(true)
+    expect(reloaded.canSaveActive).toBe(true)
+
+    expect(reloaded.loadPreset(saved.id)).toBe(true)
+    expect(reloaded.dirtyState).toBe('clean')
+    expect(reloaded.canSaveActive).toBe(false)
   })
 })

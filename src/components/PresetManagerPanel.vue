@@ -7,9 +7,9 @@
     </div>
 
     <div class="flex flex-wrap items-center gap-1">
-      <button class="toolbtn" title="New preset from defaults" @click="newPresetDialogOpen = true">＋</button>
-      <button class="toolbtn" title="Save active preset" :disabled="!canSaveActive" @click="presetStore.saveActivePreset()">💾</button>
-      <button class="toolbtn" title="Save session as a new preset" aria-label="Save session as a new preset" @click="onSaveAs">
+      <button class="toolbtn" title="New preset from defaults" aria-label="New preset from defaults" @click="emit('new-preset')">＋</button>
+      <button class="toolbtn" title="Save active preset" aria-label="Save active preset" :disabled="!canSaveActive" @click="emit('save-preset')">💾</button>
+      <button class="toolbtn" title="Save session as a new preset" aria-label="Save session as a new preset" @click="emit('save-as')">
         <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 fill-none stroke-current stroke-2"><path d="M6 3h9l4 4v14H6z" /><path d="M9 3v6h6M9 17h6" /></svg>
       </button>
       <button class="toolbtn" title="Restore active preset" :disabled="!canRestoreActive" @click="presetStore.restoreActivePreset()">↺</button>
@@ -83,7 +83,7 @@
           :style="{ paddingLeft: `${20 + row.depth * 14}px` }"
         >
           <template v-if="row.kind === 'preset'">
-            <button class="rowbtn" @click="onLoadPreset(row.id)">Load</button>
+            <button class="rowbtn" @click="emit('load-preset', row.id)">Load</button>
             <button class="rowbtn" @click="presetStore.overwritePreset(row.id)">Save here</button>
             <button class="rowbtn" @click="onRenamePreset(row.id, row.name)">Rename</button>
             <button class="rowbtn" @click="presetStore.duplicatePreset(row.id)">Duplicate</button>
@@ -110,29 +110,12 @@
         </div>
       </template>
 
-      <div v-if="!treeRows.length" class="px-3 py-4 text-xs text-slate-500">Library is empty. Use ＋ or 🗎 to create a preset.</div>
+      <div v-if="!treeRows.length" class="px-3 py-4 text-xs text-slate-500">No saved presets yet.</div>
     </div>
 
     <p class="text-[10px] text-slate-500">
       Tap a preset to load it, a folder to open it, and ⋯ for actions. On desktop you can also drag presets onto folders.
     </p>
-
-    <NewPresetDialog
-      :open="newPresetDialogOpen"
-      :initial-name="presetName"
-      :is-dirty="isDirty"
-      @close="newPresetDialogOpen = false"
-      @create="onCreatePresetFromDialog"
-      @discard-and-create="onDiscardAndCreatePresetFromDialog"
-      @save-and-create="onSaveAndCreatePresetFromDialog"
-    />
-
-    <UnsavedChangesDialog
-      :open="dirtyGuardDialogOpen"
-      @cancel="cancelPendingPresetLoad"
-      @discard="continuePendingPresetLoad"
-      @save="saveAndContinuePendingPresetLoad"
-    />
   </div>
 </template>
 
@@ -140,9 +123,14 @@
 import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { usePresetStore } from '@/stores/presetStore'
-import NewPresetDialog from '@/components/NewPresetDialog.vue'
-import UnsavedChangesDialog from '@/components/UnsavedChangesDialog.vue'
 import type { PresetFolder } from '@/utils/presetLibrary'
+
+const emit = defineEmits<{
+  (event: 'new-preset'): void
+  (event: 'save-preset'): void
+  (event: 'save-as'): void
+  (event: 'load-preset', id: string): void
+}>()
 
 type TreeRow = {
   kind: 'folder' | 'preset'
@@ -171,10 +159,6 @@ const ROOT_FOLDER_OPTION = '__move_placeholder__'
 const ROOT_MOVE_TARGET = '__root_target__'
 const ROOT_PRESET_DROP_TARGET = '__preset-drop-root__'
 
-const presetName = ref('')
-const newPresetDialogOpen = ref(false)
-const dirtyGuardDialogOpen = ref(false)
-const pendingPresetLoadId = ref<string | null>(null)
 const menuRowKey = ref<string | null>(null)
 const draggedPresetId = ref<string | null>(null)
 const dropTargetFolderKey = ref<string | null>(null)
@@ -222,7 +206,7 @@ function onRowClick(row: TreeRow) {
     if (row.expandable) presetStore.toggleFolderExpanded(row.id)
     return
   }
-  onLoadPreset(row.id)
+  emit('load-preset', row.id)
 }
 
 function moveTargetsFor(row: TreeRow) {
@@ -245,32 +229,6 @@ function onMoveRow(row: TreeRow, event: Event) {
   menuRowKey.value = null
 }
 
-function onSaveAs() {
-  const value = window.prompt('Save session as new preset', presetName.value || activePresetName.value)
-  if (value == null) return
-  const preset = presetStore.saveCurrentAsPreset(value)
-  presetName.value = preset.name
-}
-
-function createDefaultPreset(name: string) {
-  const preset = presetStore.createPresetFromDefaults(name)
-  presetName.value = preset.name
-  newPresetDialogOpen.value = false
-}
-
-function onCreatePresetFromDialog(name: string) {
-  createDefaultPreset(name)
-}
-
-function onDiscardAndCreatePresetFromDialog(name: string) {
-  createDefaultPreset(name)
-}
-
-function onSaveAndCreatePresetFromDialog(name: string) {
-  if (!presetStore.saveActivePreset()) return
-  createDefaultPreset(name)
-}
-
 function onRenamePreset(id: string, fallback: string) {
   const value = window.prompt('Rename preset', fallback)
   if (value == null) return
@@ -281,34 +239,6 @@ function onDeletePreset(id: string, name: string) {
   if (!window.confirm(`Delete preset "${name}"?`)) return
   presetStore.deletePreset(id)
   menuRowKey.value = null
-}
-
-function onLoadPreset(id: string) {
-  if (id === activePresetId.value) return
-  if (!isDirty.value) {
-    presetStore.loadPreset(id)
-    return
-  }
-  pendingPresetLoadId.value = id
-  dirtyGuardDialogOpen.value = true
-}
-
-function continuePendingPresetLoad() {
-  if (pendingPresetLoadId.value) {
-    presetStore.loadPreset(pendingPresetLoadId.value)
-  }
-  pendingPresetLoadId.value = null
-  dirtyGuardDialogOpen.value = false
-}
-
-function saveAndContinuePendingPresetLoad() {
-  if (!presetStore.saveActivePreset()) return
-  continuePendingPresetLoad()
-}
-
-function cancelPendingPresetLoad() {
-  pendingPresetLoadId.value = null
-  dirtyGuardDialogOpen.value = false
 }
 
 function onImportLibrary(event: Event) {

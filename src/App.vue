@@ -30,34 +30,15 @@
                     <div class="menu-status-sub">State: {{ dirtyStateLabel }}</div>
                   </div>
                   <button class="menu-btn" @click="presetBrowserOpen = true; close()">🗂 Open preset browser</button>
-                  <button class="menu-btn" @click="openCreateDefaultPresetDialog(close)">➕ New default preset</button>
-                  <button class="menu-btn" :disabled="!canSaveActive" @click="presetStore.saveActivePreset(); close()">💾 Save active preset</button>
+                  <button class="menu-btn" @click="close(); onNewPreset()">➕ New default preset</button>
+                  <button class="menu-btn" :disabled="!canSaveActive" @click="close(); onSavePreset()">💾 Save active preset</button>
                   <button class="menu-btn" :disabled="!canRestoreActive" @click="presetStore.restoreActivePreset(); close()">↩ Restore active preset</button>
-                  <label class="menu-label">
-                    Save As name
-                    <input v-model="newPresetName" type="text" class="menu-input mt-1" placeholder="Named preset" />
-                  </label>
-                  <button class="menu-btn" @click="onSaveAsCurrent(close)">📌 Save current as preset</button>
+                  <button class="menu-btn" @click="close(); savePresetDialogOpen = true">📌 Save current as preset</button>
                   <div class="menu-divider"></div>
                   <button class="menu-btn" @click="seq.exportProject(); close()">💾 Save session JSON</button>
                   <button class="menu-btn" @click="sessionInput?.click()">📂 Load session JSON</button>
                   <button class="menu-btn" @click="presetStore.exportLibrary(); close()">📤 Export preset library</button>
                   <button class="menu-btn" @click="libraryInput?.click()">📥 Import preset library</button>
-                  <!--
-                  <div class="menu-divider"></div>
-                  <div v-if="!presets.length" class="menu-empty">No saved presets.</div>
-                  <div v-else class="menu-scroll">
-                    <div v-for="preset in presets" :key="preset.id" class="menu-item-row">
-                      <button class="menu-link" @click="onLoadPreset(preset.id, close)">
-                        {{ preset.id === activePresetId ? '✅ ' : '' }}{{ preset.name }}
-                      </button>
-                      <div class="flex items-center gap-1">
-                        <button class="menu-icon-btn" title="Overwrite this preset" @click="presetStore.overwritePreset(preset.id)">♻️</button>
-                        <button class="menu-icon-btn" title="Delete preset" @click="presetStore.deletePreset(preset.id)">🗑</button>
-                      </div>
-                    </div>
-                  </div>
-                -->
                 </div>
                 <input ref="libraryInput" type="file" accept="application/json" class="hidden" @change="onImportLibrary" />
                 <input ref="sessionInput" type="file" accept="application/json" class="hidden" @change="onImportSession" />
@@ -106,24 +87,26 @@
 
     <Modal :open="presetBrowserOpen" @close="presetBrowserOpen = false">
       <template #title><h3 class="text-lg font-semibold">Preset Browser</h3></template>
-      <PresetManagerPanel />
+      <PresetManagerPanel
+        @new-preset="onNewPreset"
+        @save-preset="onSavePreset"
+        @save-as="savePresetDialogOpen = true"
+        @load-preset="onLoadPreset"
+      />
     </Modal>
 
-    <NewPresetDialog
-      :open="newPresetDialogOpen"
-      :initial-name="newPresetName"
-      :is-dirty="isDirty"
-      @close="newPresetDialogOpen = false"
-      @create="onCreateDefaultPresetFromDialog"
-      @discard-and-create="onDiscardAndCreatePresetFromDialog"
-      @save-and-create="onSaveAndCreatePresetFromDialog"
+    <UnsavedChangesDialog
+      :open="pendingPresetChange !== null && !savePresetDialogOpen"
+      @cancel="pendingPresetChange = null"
+      @discard="continuePresetChange"
+      @save="onSavePreset"
     />
 
-    <UnsavedChangesDialog
-      :open="dirtyGuardDialogOpen"
-      @cancel="cancelPendingPresetLoad"
-      @discard="continuePendingPresetLoad"
-      @save="saveAndContinuePendingPresetLoad"
+    <SavePresetDialog
+      :open="savePresetDialogOpen"
+      :initial-name="activePreset?.name ?? ''"
+      @close="savePresetDialogOpen = false"
+      @save="onSaveNamedPreset"
     />
     <!--
     <footer class="fixed bottom-0 left-1/2 z-30 -translate-x-1/2 border-t border-cyan-300/20 text-center App-footer">
@@ -151,7 +134,7 @@ import ConvolutionModal from '@/components/ConvolutionModal.vue'
 import SequenceGeneratorModal from '@/components/SequenceGeneratorModal.vue'
 import PresetManagerPanel from '@/components/PresetManagerPanel.vue'
 import ActionMenu from '@/components/ActionMenu.vue'
-import NewPresetDialog from '@/components/NewPresetDialog.vue'
+import SavePresetDialog from '@/components/SavePresetDialog.vue'
 import UnsavedChangesDialog from '@/components/UnsavedChangesDialog.vue'
 import { storeToRefs } from 'pinia'
 import { useRhythmStore } from '@/stores/rhythmStore'
@@ -167,12 +150,10 @@ const presetStore = usePresetStore()
 const seq = useSequencerStore()
 const ui = useUiStore()
 const { items } = storeToRefs(r)
-const { presets, activePresetId, activePresetName, dirtyState, isDirty, canSaveActive, canRestoreActive } = storeToRefs(presetStore)
-const newPresetName = ref('')
+const { activePreset, activePresetId, activePresetName, dirtyState, isDirty, canSaveActive, canRestoreActive } = storeToRefs(presetStore)
 const presetBrowserOpen = ref(false)
-const newPresetDialogOpen = ref(false)
-const dirtyGuardDialogOpen = ref(false)
-const pendingPresetLoadId = ref<string | null>(null)
+const savePresetDialogOpen = ref(false)
+const pendingPresetChange = ref<(() => void) | null>(null)
 
 const dirtyStateLabel = computed(() => (dirtyState.value === 'modified' ? 'Modified' : dirtyState.value === 'clean' ? 'Clean' : 'Unsaved'))
 const presetStateClass = computed(() => {
@@ -189,66 +170,41 @@ const sequenceOpen = ref(false)
 const libraryInput = ref<HTMLInputElement | null>(null)
 const sessionInput = ref<HTMLInputElement | null>(null)
 
-function openCreateDefaultPresetDialog(close: () => void) {
-  newPresetDialogOpen.value = true
-  close()
-}
-
-function createDefaultPreset(name: string) {
-  const preset = presetStore.createPresetFromDefaults(name)
-  newPresetName.value = preset.name
-  newPresetDialogOpen.value = false
-}
-
-function onCreateDefaultPresetFromDialog(name: string) {
-  createDefaultPreset(name)
-}
-
-function onDiscardAndCreatePresetFromDialog(name: string) {
-  createDefaultPreset(name)
-}
-
-function onSaveAndCreatePresetFromDialog(name: string) {
-  if (!presetStore.saveActivePreset()) return
-  createDefaultPreset(name)
-}
-
-function onSaveAsCurrent(close: () => void) {
-  const preset = presetStore.saveCurrentAsPreset(newPresetName.value)
-  newPresetName.value = preset.name
-  close()
-}
-
-function onLoadPreset(id: string, close: () => void) {
-  if (id === activePresetId.value) {
-    close()
+function requestPresetChange(change: () => void) {
+  if (isDirty.value) {
+    pendingPresetChange.value = change
     return
   }
-  close()
-  if (!isDirty.value) {
-    presetStore.loadPreset(id)
+  change()
+}
+
+function onNewPreset() {
+  requestPresetChange(() => presetStore.startPresetDraft())
+}
+
+function onLoadPreset(id: string) {
+  if (id === activePresetId.value) return
+  requestPresetChange(() => presetStore.loadPreset(id))
+}
+
+function continuePresetChange() {
+  const change = pendingPresetChange.value
+  pendingPresetChange.value = null
+  change?.()
+}
+
+function onSavePreset() {
+  if (!activePreset.value) {
+    savePresetDialogOpen.value = true
     return
   }
-  pendingPresetLoadId.value = id
-  dirtyGuardDialogOpen.value = true
+  if (presetStore.saveActivePreset()) continuePresetChange()
 }
 
-function continuePendingPresetLoad() {
-  if (pendingPresetLoadId.value) {
-    presetStore.loadPreset(pendingPresetLoadId.value)
-  }
-  pendingPresetLoadId.value = null
-  dirtyGuardDialogOpen.value = false
-}
-
-function saveAndContinuePendingPresetLoad() {
-  if (!presetStore.saveActivePreset()) return
-  continuePendingPresetLoad()
-}
-
-function cancelPendingPresetLoad() {
-  pendingPresetLoadId.value = null
-  dirtyGuardDialogOpen.value = false
+function onSaveNamedPreset(name: string) {
+  if (!presetStore.saveCurrentAsPreset(name)) return
+  savePresetDialogOpen.value = false
+  continuePresetChange()
 }
 
 function onImportLibrary(event: Event) {
@@ -381,63 +337,7 @@ function onImportSession(event: Event) {
   background: rgba(30, 41, 59, 0.95);
 }
 
-.menu-input {
-  width: 100%;
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  border-radius: 0.45rem;
-  background: rgba(15, 23, 42, 0.85);
-  color: #e2e8f0;
-  padding: 0.35rem 0.5rem;
-  font-size: 0.74rem;
-}
-
-.menu-label {
-  font-size: 0.7rem;
-  color: #94a3b8;
-}
-
 .menu-divider {
   border-top: 1px solid rgba(148, 163, 184, 0.2);
-}
-
-.menu-scroll {
-  max-height: 11rem;
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 0.28rem;
-}
-
-.menu-item-row {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.menu-link {
-  flex: 1;
-  text-align: left;
-  border-radius: 0.4rem;
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  background: rgba(15, 23, 42, 0.7);
-  color: #cbd5e1;
-  padding: 0.25rem 0.4rem;
-  font-size: 0.7rem;
-}
-
-.menu-link:hover {
-  background: rgba(30, 41, 59, 0.9);
-}
-
-.menu-icon-btn {
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  border-radius: 0.35rem;
-  padding: 0.17rem 0.3rem;
-  font-size: 0.72rem;
-}
-
-.menu-empty {
-  font-size: 0.72rem;
-  color: #64748b;
 }
 </style>

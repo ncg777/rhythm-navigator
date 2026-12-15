@@ -70,6 +70,7 @@ export const usePresetStore = defineStore('presets', () => {
   const selectedFolderId = ref<string | null>(null)
   const expandedFolderIds = ref<string[]>([])
   const activePresetBaseline = ref('')
+  const isDraft = ref(false)
 
   const sequencer = useSequencerStore()
   const ui = useUiStore()
@@ -78,6 +79,7 @@ export const usePresetStore = defineStore('presets', () => {
   const activePreset = computed(() => presets.value.find((preset) => preset.id === activePresetId.value) ?? null)
   const activePresetName = computed(() => activePreset.value?.name ?? 'Unsaved session')
   const isDirty = computed(() => {
+    if (isDraft.value) return true
     if (!activePreset.value) return false
     return snapshotFingerprint(sequencer.captureSessionState()) !== activePresetBaseline.value
   })
@@ -85,7 +87,7 @@ export const usePresetStore = defineStore('presets', () => {
     if (!activePreset.value) return 'unsaved'
     return isDirty.value ? 'modified' : 'clean'
   })
-  const canSaveActive = computed(() => !!activePreset.value && isDirty.value)
+  const canSaveActive = isDirty
   const canRestoreActive = computed(() => !!activePreset.value && isDirty.value)
 
   function ensureValidFolderId(folderId: string | null | undefined) {
@@ -135,7 +137,8 @@ export const usePresetStore = defineStore('presets', () => {
       UI_KEY,
       JSON.stringify({
         selectedFolderId: selectedFolderId.value,
-        expandedFolderIds: expandedFolderIds.value
+        expandedFolderIds: expandedFolderIds.value,
+        isDraft: isDraft.value
       })
     )
   }
@@ -160,13 +163,19 @@ export const usePresetStore = defineStore('presets', () => {
       }
 
       const rawUi = localStorage.getItem(UI_KEY)
+      isDraft.value = false
       if (rawUi) {
         try {
-          const parsedUi = JSON.parse(rawUi) as { selectedFolderId?: string | null; expandedFolderIds?: string[] }
+          const parsedUi = JSON.parse(rawUi) as {
+            selectedFolderId?: string | null
+            expandedFolderIds?: string[]
+            isDraft?: boolean
+          }
           selectedFolderId.value = ensureValidFolderId(parsedUi.selectedFolderId ?? null)
           expandedFolderIds.value = Array.isArray(parsedUi.expandedFolderIds)
             ? parsedUi.expandedFolderIds.filter((id) => folderMap.value.has(id))
             : []
+          isDraft.value = !activePresetId.value && parsedUi.isDraft === true
         } catch {
           selectedFolderId.value = null
           expandedFolderIds.value = []
@@ -183,12 +192,14 @@ export const usePresetStore = defineStore('presets', () => {
   }
 
   function saveCurrentAsPreset(name: string, folderId: string | null = selectedFolderId.value) {
+    const trimmedName = name.trim()
+    if (!trimmedName) return null
     const normalizedFolderId = ensureValidFolderId(folderId)
     const now = Date.now()
     const snapshot = sequencer.captureSessionState()
     const preset: SessionPreset = {
       id: makePresetId(),
-      name: normalizePresetName(name),
+      name: trimmedName,
       folderId: normalizedFolderId,
       order: nextPresetOrder(normalizedFolderId),
       createdAt: now,
@@ -197,6 +208,7 @@ export const usePresetStore = defineStore('presets', () => {
     }
     presets.value = [preset, ...presets.value]
     activePresetId.value = preset.id
+    isDraft.value = false
     activePresetBaseline.value = snapshotFingerprint(snapshot)
     sequencer.saveToStorage()
     persist()
@@ -204,27 +216,13 @@ export const usePresetStore = defineStore('presets', () => {
     return preset
   }
 
-  function createPresetFromDefaults(name: string, folderId: string | null = selectedFolderId.value) {
-    const normalizedFolderId = ensureValidFolderId(folderId)
-    const now = Date.now()
-    const snapshot = sequencer.createDefaultSessionSnapshot()
-    const preset: SessionPreset = {
-      id: makePresetId(),
-      name: normalizePresetName(name),
-      folderId: normalizedFolderId,
-      order: nextPresetOrder(normalizedFolderId),
-      createdAt: now,
-      updatedAt: now,
-      sequencer: snapshot
-    }
-    presets.value = [preset, ...presets.value]
-    activePresetId.value = preset.id
-    sequencer.applySessionState(snapshot)
-    activePresetBaseline.value = snapshotFingerprint(snapshot)
+  function startPresetDraft() {
+    sequencer.resetToDefaultSession()
+    activePresetId.value = ''
+    activePresetBaseline.value = ''
+    isDraft.value = true
     sequencer.saveToStorage()
-    persist()
-    ui.pushToast(`Created default preset "${preset.name}".`, 'success')
-    return preset
+    persistUiState()
   }
 
   function overwritePreset(id: string, name?: string) {
@@ -241,6 +239,7 @@ export const usePresetStore = defineStore('presets', () => {
     }
     presets.value = presets.value.map((entry, entryIndex) => (entryIndex === index ? updated : entry))
     activePresetId.value = updated.id
+    isDraft.value = false
     activePresetBaseline.value = snapshotFingerprint(snapshot)
     sequencer.saveToStorage()
     persist()
@@ -267,6 +266,7 @@ export const usePresetStore = defineStore('presets', () => {
     if (!preset) return false
     sequencer.applySessionState(preset.sequencer)
     activePresetId.value = preset.id
+    isDraft.value = false
     setBaselineFromCurrentSession()
     sequencer.saveToStorage()
     persistUiState()
@@ -523,7 +523,7 @@ export const usePresetStore = defineStore('presets', () => {
     canRestoreActive,
     initPersistence,
     saveCurrentAsPreset,
-    createPresetFromDefaults,
+    startPresetDraft,
     overwritePreset,
     saveActivePreset,
     restoreActivePreset,
